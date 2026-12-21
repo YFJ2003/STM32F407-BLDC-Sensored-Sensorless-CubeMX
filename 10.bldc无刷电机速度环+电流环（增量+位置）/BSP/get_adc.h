@@ -1,0 +1,139 @@
+/**
+ ******************************************************************************
+ * @file    get_adc.h
+ * @author  猴子爱编程
+ * @version V9.2.0 (Stall Sub-Window Peak Refresh & Soft Zero-Duty Decay Edition)
+ * @date    2026-11-16
+ * @brief   支持TIM1_CH4(OC4REF)动态单通道波谷对称采样与堵转抗锁死包络重构的ADC驱动头文件
+ * @note    编码格式：UTF-8（依赖CubeMX完成ADC1 SCAN模式、3 Cycles采样时间、JOFR=0及TIM1_CC4上升沿触发配置）
+ ******************************************************************************
+ */
+
+#ifndef GET_ADC_H
+#define GET_ADC_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#include "main.h"
+#include <stdint.h>
+#include <stdbool.h>
+
+/* ============================ 波形输出模式配置宏 ========================== */
+#define ADC_THREE_PHASE_BIPOLAR_MODE    0U          /*!< 0U:单极性正方波(Iu/Iv/Iw >= 0), 1U:双极性正负方波 */
+
+/* ============================ 相电流硬件ADC1通道映射宏 ==================== */
+#define ADC_CH_PHASE_U                  8U          /*!< U相电流采样对应的ADC1通道编号 (ADC1_IN8) */
+#define ADC_CH_PHASE_V                  6U          /*!< V相电流采样对应的ADC1通道编号 (ADC1_IN6) */
+#define ADC_CH_PHASE_W                  3U          /*!< W相电流采样对应的ADC1通道编号 (ADC1_IN3) */
+
+/**
+ * @brief  STM32F4注入组单通道序列寄存器值生成宏 (JL=0, 1次转换使用JSQ4[19:15], 结果存入JDR1)
+ */
+#define ADC_JSQR_SINGLE_CH(ch)          ((uint32_t)(ch) << 15U)
+
+/**
+ * @brief  STM32F4注入组三相扫描序列寄存器值 (JL=2, 3次转换依次为JSQ2=IN8, JSQ3=IN6, JSQ4=IN3, 结果存入JDR1~3)
+ */
+#define ADC_JSQR_SCAN3_UVW              ((2UL << 20U) | ((uint32_t)ADC_CH_PHASE_U << 5U) | \
+                                         ((uint32_t)ADC_CH_PHASE_V << 10U) | ((uint32_t)ADC_CH_PHASE_W << 15U))
+
+/* ============================ ADC硬件参数与滤波宏定义 ===================== */
+#define ADC_FULL_SCALE_MAX              4095L       /*!< 12位ADC满量程数字量 (2^12 - 1) */
+#define ADC_VREF_MV                     3300L       /*!< ADC模拟基准参考电压 VREF+：3300mV */
+#define ADC_DEFAULT_OFFSET_LSB          1551U       /*!< 1.25V硬件偏置电压对应的理论ADC码值 */
+#define ADC_OFFSET_MIN_VALID            1350U       /*!< 零偏校准合法下限(LSB) */
+#define ADC_OFFSET_MAX_VALID            1750U       /*!< 零偏校准合法上限(LSB) */
+
+#define ADC_WARMUP_SAMPLES              32U         /*!< 上电零偏校准前内部采样保持电容预热丢弃次数 */
+#define ADC_CALIB_SAMPLES               256U        /*!< 上电静态零偏校准有效采样累加次数 */
+#define ADC_ZERO_DEADBAND_LSB           2L          /*!< 静态零点底噪死区抑制阈值 (±2 LSB ≈ ±13.4mA) */
+
+#define ADC_BLANKING_MIN_CYCLES         4U          /*!< 低速小电流换相消隐PWM周期数 (4 * 50us = 200us) */
+#define ADC_BLANKING_MAX_CYCLES         12U         /*!< 高速大电流换相消隐PWM周期数 (12 * 50us = 600us) */
+#define ADC_INACTIVE_DEBOUNCE_CYCLES    2U          /*!< 退出主动驱动模式消抖周期数 (2 * 50us = 100us，屏蔽3us换相死区) */
+
+/* 多级平滑与包络跟踪参数宏 */
+#define ADC_MEDIAN_WINDOW_SIZE          5U          /*!< 5点中值滤波窗口长度（可滤除连续2拍尖峰毛刺） */
+#define ADC_AVG_WINDOW_SIZE             64U         /*!< 64点滑动平均环形窗口长度 (64 * 50us = 3.2ms) */
+#define ADC_ENV_UP_SLEW_MAX_MA          10L         /*!< 包络上升沿单拍最大允许跃升幅值 (mA/50us) */
+#define ADC_ENV_PHASE_TOL_MA            12L         /*!< 三相硬件增益微小容差死区 (mA)，防止换相步间轻微台阶 */
+#define ADC_STALL_PEAK_REFRESH_CYCLES   40U         /*!< 堵转/超低速子窗口峰值刷新周期 (40 * 50us = 2.0ms，防止无换相时峰值永久锁死) */
+#define ADC_LOOP_IIR_SHIFT              5U          /*!< 输出回路电流Ic的Q8精度一阶IIR滤波右移位数 (alpha = 1/32) */
+
+/* 硬件电流采样链路参数：采样电阻 20mΩ，运放放大倍数 6倍 -> Q10定点数近似 6875 / 1024 */
+#define ADC_CURR_SCALE_NUM              6875L       /*!< 电流物理量定点换算分子系数 */
+#define ADC_CURR_SCALE_SHIFT            10U         /*!< 电流物理量定点换算右移位数 */
+#define ADC_VBUS_DIV_RATIO              25UL        /*!< 直流母线电压硬件电阻分压比 1:25 */
+
+/* ============================ ADC运行上下文结构体 ======================== */
+typedef struct {
+    uint32_t          au32Adc2DmaBuf[2];               /*!< ADC2规则组双通道DMA循环搬运内存缓存 */
+
+    /* 定点Q8高精度零点偏置 (LSB * 256) */
+    uint32_t          u32OffsetQ8_U;                   /*!< U相Q8定点静态零点基准 */
+    uint32_t          u32OffsetQ8_V;                   /*!< V相Q8定点静态零点基准 */
+    uint32_t          u32OffsetQ8_W;                   /*!< W相Q8定点静态零点基准 */
+    volatile bool     bCalibDone;                      /*!< 上电静态零偏校准完成标志 */
+
+    /* 动态单通道 / 三通道扫描模式状态 */
+    bool              bSingleChMode;                   /*!< true:主动单通道注入模式(JL=0), false:被动三通道扫描模式(JL=2) */
+    uint8_t           u8ConfiguredCh;                  /*!< 当前ADC1->JSQR已配置的单通道编号 (8/6/3) */
+    uint8_t           u8InactiveCnt;                   /*!< 连续检测到非主动驱动状态的消抖计数器 */
+
+    /* 60度全扇区前后双向换相消隐状态 */
+    uint8_t           u8LastActiveStep;                /*!< 上一拍生效的六步换相步序编号 (1 ~ 6) */
+    uint32_t          u32LastLowPins;                  /*!< 上一拍下桥臂GPIO导通掩码 (PB13~15) */
+    uint8_t           u8BlankingCnt;                   /*!< 换相后剩余消隐PWM周期计数 */
+    int32_t           i32PendingSampleMa;              /*!< 延迟1拍确认的候选电流样本 (单位：mA) */
+    bool              bPendingValid;                   /*!< 候选样本有效标志位 */
+
+    /* 5点中值、60度步进峰值包络跟踪、堵转子窗口刷新与64点滑动均值滤波器 */
+    int32_t           ai32MedBuf[ADC_MEDIAN_WINDOW_SIZE]; /*!< 5点中值滤波历史样本缓存 */
+    uint8_t           u8MedCnt;                        /*!< 5点中值窗口已填充有效样本数 (0 ~ 5) */
+    int32_t           i32EnvHoldMa;                    /*!< 抗凹坑上包络保持值 (单位：mA) */
+    int32_t           i32StepMaxMa;                    /*!< 当前60度换相步序内的有效参考峰值 (单位：mA) */
+    int32_t           i32SubWinMaxMa;                  /*!< 堵转/超低速2ms子窗口内的实时最大峰值 (单位：mA) */
+    uint16_t          u16SubWinSamples;                /*!< 当前2ms子窗口已累计有效样本计数 */
+    uint16_t          u16StepValidSamples;             /*!< 当前60度步序内已累计的消隐后有效样本数 */
+    int32_t           ai32AvgWin[ADC_AVG_WINDOW_SIZE]; /*!< 64点滑动平均滤波环形缓冲区 */
+    uint8_t           u8WinIdx;                        /*!< 滑动窗口当前写入位置索引 */
+    bool              bWinFull;                        /*!< 滑动窗口是否已蓄满64个有效样本标志 */
+    int32_t           i32LoopCurrQ8;                   /*!< Q8定点格式(mA * 256)回路电流IIR平滑状态 */
+
+    /* 滤波后对外输出的物理量 */
+    volatile int32_t  i32CurrUmA;                      /*!< 规范化U相方波相电流 (单位：mA) */
+    volatile int32_t  i32CurrVmA;                      /*!< 规范化V相方波相电流 (单位：mA) */
+    volatile int32_t  i32CurrWmA;                      /*!< 规范化W相方波相电流 (单位：mA) */
+    volatile int32_t  i32LoopCurrIcmA;                 /*!< 经多级平滑滤波后的平直母线回路电流Ic (单位：mA，>= 0) */
+    volatile uint32_t u32BusVoltMv;                    /*!< 经一阶IIR滤波后的驱动母线直流电压 (单位：mV) */
+    volatile uint16_t u16TempVoltMv;                   /*!< 经一阶IIR滤波后的NTC温度传感器分压值 (单位：mV) */
+    volatile float    fBoardTempDegC;                  /*!< 解算得到的功率板实时摄氏温度 (单位：°C) */
+} AdcDrvCtx_t;
+
+extern ADC_HandleTypeDef hadc1;
+extern ADC_HandleTypeDef hadc2;
+extern TIM_HandleTypeDef htim1;
+
+/* ============================ 对外接口声明 =============================== */
+void     ADC_DrvInit(void);                                                     /* 初始化ADC1注入组中断与ADC2 DMA采样 */
+void     ADC_DrvCalibrateZeroOffset(void);                                      /* 执行256点高精度Q8零偏标定 */
+void     ADC_DrvInjectedConvIsr(void);                                          /* ADC1注入组中断回调（动态单通道波谷对称采样与堵转抗锁死包络） */
+void     ADC_DrvProcessRegularTask(void);                                       /* TIM6 1ms中断任务（更新母线电压与NTC温度） */
+void     ADC_DrvGetPhaseCurrentmA(int32_t *pi32U, int32_t *pi32V, int32_t *pi32W); /* 读取三相方波相电流(mA) */
+uint16_t ADC_DrvGetTempVoltagemV(void);                                         /* 读取滤波后的NTC温度传感器分压值(mV) */
+
+/* ============================ 快捷相电流读取接口 =========================== */
+int32_t  GET_Iu(void);                   /* 获取规范化U相实时相电流 (单位：mA) */
+int32_t  GET_Iv(void);                   /* 获取规范化V相实时相电流 (单位：mA) */
+int32_t  GET_Iw(void);                   /* 获取规范化W相实时相电流 (单位：mA) */
+int32_t  ADC_DrvGetLoopCurrentIcmA(void); /* 读取电流环PID反馈平滑电流Ic(mA，>=0) */
+uint32_t ADC_DrvGetBusVoltagemV(void);   /* 读取滤波后的驱动母线直流电压(mV) */
+float    ADC_DrvGetTempCelsius(void);    /* 读取功率板实时摄氏温度(°C) */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* GET_ADC_H */

@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>无感 BLDC · 串口故障解读</title>
+<style>
+*{box-sizing:border-box}body{background:#f1f5f6;color:#142d38;margin:0;font:16px/1.65 "Microsoft YaHei UI","Microsoft YaHei",sans-serif}
+main{max-width:1010px;padding:36px 24px 60px;margin:auto}h1{font-size:clamp(26px,4vw,38px);margin:5px 0 10px;letter-spacing:-.03em}h2{font-size:22px;margin:0 0 10px}p{margin:6px 0 15px}small,.muted{color:#526975;font-size:14px}
+header small{color:#086a64;font-weight:700;letter-spacing:1px}section{margin:20px 0;padding:24px;background:white;border:1px solid #d6e1e4;border-radius:12px}
+textarea{width:100%;display:block;resize:vertical;font:14px/1.55 Consolas,monospace;color:#132e39;background:#f8fbfb;border:1px solid #9cb5ba;border-radius:6px;padding:12px;margin-top:12px;overflow-wrap:anywhere}
+button,.select{cursor:pointer;background:#e9f3f2;color:#095952;border:1px solid #c3dedb;font:inherit;font-weight:600;border-radius:6px;padding:7px 15px;display:inline-block}
+button:first-child{background:#04655d;color:#fff;border-color:#04655d}button:hover,.select:hover{filter:brightness(.92)}
+nav{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}input[type=file]{display:none}
+#problem{color:#992a14;font-weight:600}#output{border-top:5px solid #0c8675}#output.fault{border-top-color:#c85025}.fault h2{color:#a13b18}
+dl{display:grid;grid-template-columns:repeat(auto-fit,minmax(178px,1fr));margin:14px 0;gap:0 18px}dl div{padding:10px 0;border-top:1px solid #deeaeb}dt{color:#526975;font-size:14px}dd{font-weight:600;font-variant-numeric:tabular-nums;margin:3px 0 0;font-size:18px}
+table{border-collapse:collapse;width:100%;font-size:15px}td,th{text-align:left;vertical-align:top;padding:9px;border-bottom:1px solid #dfe9eb}th{color:#345862}th:first-child{width:66px}td:nth-child(2){width:28%;font-weight:600}summary{cursor:pointer;font-weight:700}
+@media(max-width:520px){main{padding:20px 12px}section{padding:15px}dl{grid-template-columns:1fr 1fr}td,th{font-size:14px;padding:7px}dd{font-size:16px}}
+</style>
+<main>
+<header><small>STM32F407　/　两对极　/　六步无感控制 R2</small>
+<h1>串口故障解读</h1>
+<p>粘贴一行或多行 R1 或 R2 的 FireWater 数据。多行记录优先显示首次故障，没有故障时显示最后一帧。</p></header>
+<section>
+<label for="data"><b>原始串口记录</b>　<small>USART1 · 921600 · 8N1 · R2 33 列 / R1 29 列</small></label>
+<textarea id="data" rows="4" spellcheck="false" placeholder="粘贴英文逗号分隔的 33 或 29 个数值，或选择本地 TXT / CSV 文件"></textarea>
+<nav><button id="go">解读记录</button><label class="select" for="file">选择文件</label><input type="file" id="file" accept=".csv,.txt,.log"><button id="startup">查看本次故障 31</button><button id="example">查看模拟示例</button><button id="clear">清空</button></nav>
+<small>数据只在当前浏览器中处理。此页不连接设备，不控制电机。</small>
+<div id="problem" role="alert"></div>
+</section>
+<section id="output" hidden aria-live="polite">
+<small id="count"></small><h2 id="title"></h2><p id="advice"></p><dl id="fields"></dl>
+<p id="phase"></p><small id="action"></small>
+</section>
+<section><details open><summary>故障码速查</summary>
+<table><thead><tr><th>编号</th><th>故障</th><th>优先检查</th></tr></thead><tbody id="lookup"></tbody></table></details></section>
+<p class="muted">VOFA+ 从 I0 开始。I11 为状态或故障码，I12 为发生阶段。首次故障会冻结 I11 到最后一列。R2 的 I29～I32 记录强拖时的浮空相变化、有效过零数、上个完整扇区结论与提前调相次数。采样值不能替代示波器测量。电流、转速与保护阈值须按实际电机核准。</p>
+</main>
+<script>
+"use strict";
+const states=["待机","换向滑行","定位","强拖","无感闭环","换向卸载","自举预充","预充后关断","启动静稳检查"];
+const fault={
+11:["等待静稳超时","确认转子是否仍在滑行或被外力拖动，再查比较器噪声。保持关断，不能仅靠缩短等待时间强制换向。"],
+31:["持续无有效过零","强拖没有持续收到合格的浮空相过零。先看 I29～I32，并确认转子是否跟随。沿用原工程能正常运转时的接线。"],
+32:["强拖未同步","查看过零相位、连续计数和步长。若带载时持续偏晚，先减小强拖加速度，并核对电流是否跟得上。"],
+41:["无感运行丢失同步","对照当前步的浮空相和过零方向，检查换相后消隐、负载突变、母线跌落或驱动板关断。"],
+61:["电流零偏校准失败","检查三路采样静态电压和 ADC 转换。排除问题后重新上电。"],
+62:["电流采样失效","检查 TIM1_CC4、ADC1 注入组触发、消隐时间及中断。"],
+63:["ADC 输入饱和","先断电排查电流采样放大器、相线和过流情况。"],
+64:["有指令但无电流","检查电源、相线、使能、采样和板载保护。此码无法单独确认硬件过流。"],
+65:["ADC 启动失败","核对 ADC1 注入组、ADC2 DMA 及相关初始化。排除问题后重新上电。"],
+71:["定时器异常","待机时优先检查外设启动。运行时检查 TIM5 和 TIM7 是否停更、调试断点或中断耗时。"],
+72:["状态或步号异常","检查程序调用顺序、内存及状态机。"],
+88:["软件超速","核对机械转速、极对数和相邻过零周期，检查是否有干扰造成误判。"],
+99:["软件过流","先断电，检查负载、相线、功率级和电流标定。不要直接调高保护阈值。"]
+};
+const observations=["尚未完成观测","仅过零后电平","仅过零前电平","未形成顺序边沿","相位过早","相位过晚","间隔超差","已接受边沿","提前调相"];
+function interpret(v){
+ if(v.length===29)return "R1 记录没有分相跳变统计。I16 只代表单次采样，无法分辨提前过零、毛刺或转子失步。";
+ if(v[30]>0)return "曾接受过 "+v[30]+" 个边沿，后来中断。对比 I17 连续计数、I25 相位和 I31 末步判定。";
+ if(v[32]>0)return "曾出现连续多步只见过零后码型，已尝试提前调相。尚无合格边沿，请核对换相与浮空相信号的相对时刻。";
+ if(v[29]===0)return "在消隐后的观测窗内没看到浮空相电平变化。请核对电机实际跟转情况和 PH10～PH12 波形，单凭此值无法判断接线。";
+ if(v[29]!==7)return "仅部分浮空相出现变化。先对比未出现变化的相、步号和转子跟转情况。";
+ return "三相都出现过变化，但没有合格的过零。检查变化方向、毛刺及相位窗口。";
+}
+const directions=["未设定","逆时针 CCW","顺时针 CW"];
+const stepNames=["全关或预充","U+ W−","V+ U−","V+ W−","W+ V−","U+ V−","W+ U−"];
+const floating=["","V","W","U","U","W","V"];
+const $=id=>document.getElementById(id);
+const node=(tag,txt)=>{let n=document.createElement(tag);n.textContent=txt;return n};
+for(const [k,[label,advice]] of Object.entries(fault)){
+ const tr=node("tr","");tr.append(node("td",k),node("td",label),node("td",advice));$("lookup").append(tr);
+}
+function parse(log){
+ let total=0,bad=0,legacy=0,first=null,last=null;
+ const lines=log.split(/\r?\n/);
+ for(let i=0;i<lines.length;i++){
+  const ln=lines[i].trim();if(!ln)continue;
+  const a=ln.split(",").map(x=>x.trim());
+  if(a.length===12)legacy++;
+  const v=a.map(Number);
+  if(![29,33].includes(v.length)||
+     (v.length===33&&v.slice(29).some((n,i)=>!Number.isInteger(n)||n<0||n>[7,255,8,6][i]))||a.some(x=>!x)||v.some(x=>!Number.isFinite(x))||
+     ![11,12,13,14,15,16,28].every(j=>Number.isInteger(v[j]))||
+     !(v[11] in states || v[11] in fault)||!(v[12] in states)||
+     !(v[13] in stepNames)||!(v[28] in stepNames)||!(v[14] in directions)||!(v[15] in directions)||
+     v[16]<0||v[16]>7){bad++;continue}
+  total++;last={v,line:i+1};if(!first&&fault[v[11]])first=last;
+ }
+ return {total,bad,legacy,record:first||last};
+}
+function show(sample=false){
+ $("problem").textContent="";$("output").hidden=true;
+ const {total,bad,legacy,record}=parse($("data").value);
+ if(!record){
+  $("problem").textContent=legacy?"检测到旧版 12 列记录，无法恢复发生故障时的状态。请使用 R2 33 列或 R1 29 列记录。":"未找到有效记录。请检查每行是否包含 33 或 29 个数字及正确的状态编号。";
+  return;
+ }
+ const v=record.v,code=v[11],f=fault[code],stage=v[12],step=v[13],dir=v[14];
+ $("output").className=f?"fault":"";
+ $("count").textContent=(sample?"模拟示例 · ":"")+"有效 "+total+" 帧　忽略 "+bad+" 行　当前为第 "+record.line+" 行";
+ $("title").textContent=f?code+"　"+f[0]+" · "+states[stage]:"运行状态　"+states[stage];
+ $("advice").textContent=code===31?"强拖中未按时收到有效过零，控制器已关断。"+interpret(v):f?f[1]:"所选数据中没有锁存故障。下方显示最近一帧。";
+ const fields=[["阶段 / 编号",states[stage]+" / "+stage],["逻辑步 / 实际步",step+" / "+v[28]],["方向",directions[dir]],["请求方向",directions[v[15]]],
+ ["估计转速",v[21]===0&&stage===3?"无有效估计":v[21]+" rpm"],["目标转速",v[27]+" rpm"],["现场电流",v[20]+" mA"],["现场占空比",v[22]+"%"],
+ ["阶段持续时间",v[23]+" ms"],["开机时间",v[24]+" ms"],[stage===3?"强拖指令步长":"单步时间",v[19]+" µs"],["最近有效过零",v[25]?v[25]+"%":"尚无记录"],
+ ["锁相计数",v[17]],["连续预测步数",v[18]],["强拖补流记录",v[26]+" mA"],["比较器 U / V / W",[v[16]&1,(v[16]>>1)&1,(v[16]>>2)&1].join(" / ")]];
+ if(v.length===33){
+   const phases=["U","V","W"].filter((name,i)=>v[29]&(1<<i)).join(" / ")||"未观测到";
+   fields.push(["I29 浮空相跳变",v[29]+" · "+phases],["I30 强拖有效过零",v[30]+" 次"],
+               ["I31 上个观测扇区",v[31]+" · "+observations[v[31]]],["I32 提前调相",v[32]+" 次"]);
+ }
+ $("fields").replaceChildren();
+ for(let [k,value] of fields){const div=node("div","");div.append(node("dt",k),node("dd",value));$("fields").append(div)}
+ const rising=[1,2,4].includes(step)===(dir===2);
+ $("phase").textContent=step&&dir&&[3,4,5].includes(stage)?"第 "+step+" 步指令为 "+stepNames[step]+"，悬空相 "+floating[step]+"，应检查"+(rising?"上升":"下降")+"沿。":"";
+ $("action").textContent=f?"先保存记录并排除故障。初始化失败需重新上电，其余故障停机后按 KEY2 确认，KEY1 另行启动。":"启动记录中的估计转速依赖有效过零，静稳判断不代表转速一定为零。";
+ $("output").hidden=false;
+}
+$("go").onclick=()=>show();
+$("data").oninput=()=>{$("output").hidden=true;$("problem").textContent=""};
+$("file").onchange=async e=>{const f=e.target.files[0];if(!f)return;try{$("data").value=await f.text();show()}catch{$("problem").textContent="文件读取失败，请粘贴原始数字行。"}e.target.value=""};
+$("startup").onclick=()=>{$("data").value="0.00,0,0.0,0.0,0.0,0,0,0,0,23.80,21.7,31,3,5,2,2,1,0,0,10000,979,0.0,14.02,720,20500,0,800,500,5";show()};
+$("example").onclick=()=>{$("data").value="0,0,0,0,0,0,0,0,0,23.9,31.5,41,4,3,2,2,5,6,1,10000,860,500,14.3,1260,3310,48,0,500,3";show(true)};
+$("clear").onclick=()=>{$("data").value="";$("problem").textContent="";$("output").hidden=true;$("data").focus()};
+</script>
+</html>

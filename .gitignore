@@ -1,0 +1,9 @@
+**/MDK-ARM/build/
+**/MDK-ARM/P0_LCD_KEY_LED/
+**/MDK-ARM/.cmsis/
+**/MDK-ARM/.vscode/
+**/MDK-ARM/.eide/
+*.uvguix.*
+*.uvoptx
+*.lst
+*.code-workspace

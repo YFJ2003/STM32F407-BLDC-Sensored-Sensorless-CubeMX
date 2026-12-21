@@ -1,0 +1,280 @@
+/* USER CODE BEGIN Header */
+/**
+  ******************************************************************************
+  * @file           : main.c
+  * @author         : 猴子爱编程
+  * @brief          : BLDC双模式(开环CCR/电流单闭环)双向调速与VOFA+遥测主程序
+  * @note           : 编码格式：UTF-8（USART1波特率921600bps；TIM7 50us电流闭环）
+  ******************************************************************************
+  * @attention
+  *
+  * Copyright (c) 2026 STMicroelectronics.
+  * All rights reserved.
+  *
+  * This software is licensed under terms that can be found in the LICENSE file
+  * in the root directory of this software component.
+  * If no LICENSE file comes with this software, it is provided AS-IS.
+  *
+  ******************************************************************************
+  */
+/* USER CODE END Header */
+/* Includes ------------------------------------------------------------------*/
+#include "main.h"
+#include "adc.h"
+#include "dma.h"
+#include "tim.h"
+#include "usart.h"
+#include "gpio.h"
+
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
+#include "bsp_key_led.h"     /* 引入板载独立按键扫描与LED状态指示灯驱动接口 */
+#include "bsp_usart1.h"      /* 引入串口1非阻塞DMA发送驱动及 USART1_SendVofaBldcData() JustFloat遥测接口 */
+#include "get_adc.h"         /* 引入高精度三相电流、母线电压与板载温度ADC驱动模块接口 */
+#include "my_get_hall.h"     /* 引入霍尔消抖检测与TIM5全工况无延迟测速驱动模块接口 */
+#include "my_bldc_control.h" /* 引入差量换相与CCR立即生效BLDC六步换相驱动模块接口 */
+#include "My_Current_Loop.h" /* 引入低耦合单向母线回路电流闭环控制模块接口 */
+#include "Set_Mode.h"        /* 引入BLDC双模式切换与按键双向给定调节管理模块接口 */
+/* USER CODE END Includes */
+
+/* Private typedef -----------------------------------------------------------*/
+/* USER CODE BEGIN PTD */
+
+/* USER CODE END PTD */
+
+/* Private define ------------------------------------------------------------*/
+/* USER CODE BEGIN PD */
+/* VOFA+ 遥测发送节拍宏 */
+/* USER CODE END PD */
+
+/* Private macro -------------------------------------------------------------*/
+/* USER CODE BEGIN PM */
+
+/* USER CODE END PM */
+
+/* Private variables ---------------------------------------------------------*/
+
+/* USER CODE BEGIN PV */
+static CurrentLoop_Ctx_t s_tCurrLoop; /*!< 定义电流闭环控制器运行上下文静态实例 */
+/* USER CODE END PV */
+
+/* Private function prototypes -----------------------------------------------*/
+void SystemClock_Config(void);
+/* USER CODE BEGIN PFP */
+
+/* USER CODE END PFP */
+
+/* Private user code ---------------------------------------------------------*/
+/* USER CODE BEGIN 0 */
+
+/* USER CODE END 0 */
+
+/**
+  * @brief  The application entry point.
+  * @retval int
+  */
+int main(void)
+{
+
+  /* USER CODE BEGIN 1 */
+  /* USER CODE END 1 */
+
+  /* MCU Configuration--------------------------------------------------------*/
+
+  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+  HAL_Init();
+
+  /* USER CODE BEGIN Init */
+
+  /* USER CODE END Init */
+
+  /* Configure the system clock */
+  SystemClock_Config();
+
+  /* USER CODE BEGIN SysInit */
+
+  /* USER CODE END SysInit */
+
+  /* Initialize all configured peripherals */
+  MX_GPIO_Init();
+  MX_DMA_Init();
+  MX_TIM1_Init();
+  MX_TIM5_Init();
+  MX_TIM6_Init();
+  MX_ADC1_Init();
+  MX_ADC2_Init();
+  MX_USART1_UART_Init();
+  MX_TIM7_Init();
+  /* USER CODE BEGIN 2 */
+  BSP_USART1_Init();         /* 初始化串口1 DMA环形发送队列与空闲接收支撑（921600bps） */
+  BSP_KeyLedInit();          /* 初始化板载独立按键与状态指示LED引脚 */
+
+  /* 1. 初始化双模式管理与电流闭环控制器（绑定电流环上下文，早于TIM7中断就绪） */
+  SetMode_Init(&s_tCurrLoop);
+
+  /* 2. 初始化BLDC控制模块（内部已完成安全停机、TIM5/ADC校准及TIM1/TIM6/TIM7启动） */
+  BLDC_CtrlInit();
+
+  BSP_Led_Task_Display(100); /* 上电自检LED闪烁提示 */
+
+  /* 3. 上电默认进入模式1（开环模式）：LED0灭，LED1亮 */
+  SetMode_SwitchTo(CTRL_MODE_OPEN_LOOP, false);
+  /* USER CODE END 2 */
+
+  /* Infinite loop */
+  /* USER CODE BEGIN WHILE */
+  while (1)
+  {
+    /* 1. 执行双模式管理后台任务（故障安全联锁 + KEY0循环切模 + KEY1/KEY2双向给定调节） */
+    SetMode_TaskProcess();
+
+    /* 2. 发送 VOFA+ JustFloat 9通道遥测数据 */
+    int32_t i32VofaTargetRpm  = 0L;
+    float   fVofaTargetCurrMa = 0.0f;
+    SetMode_GetVofaTargets(&i32VofaTargetRpm, &fVofaTargetCurrMa);
+
+    USART1_SendVofaBldcData(i32VofaTargetRpm,             /* ch0: 目标速度 (双模式下固定为 0) */
+                            HALL_DrvGetSpeedRpm(),       /* ch1: 实际速度 (RPM) */
+                            fVofaTargetCurrMa,           /* ch2: 目标电流 (mA，>0正转，<0反转) */
+                            ADC_DrvGetLoopCurrentIcmA(), /* ch3: 实际电流 Ic (mA) */
+                            GET_Iu(),                    /* ch4: Iu 相电流 (mA) */
+                            GET_Iv(),                    /* ch5: Iv 相电流 (mA) */
+                            GET_Iw(),                    /* ch6: Iw 相电流 (mA) */
+                            ADC_DrvGetBusVoltagemV(),    /* ch7: 母线电压 (mV) */
+                            ADC_DrvGetTempCelsius());    /* ch8: 实际温度 (°C) */
+
+    /* USER CODE END WHILE */
+
+    /* USER CODE BEGIN 3 */
+  }
+  /* USER CODE END 3 */
+}
+
+/**
+  * @brief System Clock Configuration
+  * @retval None
+  */
+void SystemClock_Config(void)
+{
+  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+
+  /** Configure the main internal regulator output voltage
+  */
+  __HAL_RCC_PWR_CLK_ENABLE();
+  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
+
+  /** Initializes the RCC Oscillators according to the specified parameters
+  * in the RCC_OscInitTypeDef structure.
+  */
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
+  RCC_OscInitStruct.HSEState = RCC_HSE_ON;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSE;
+  RCC_OscInitStruct.PLL.PLLM = 8;
+  RCC_OscInitStruct.PLL.PLLN = 336;
+  RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
+  RCC_OscInitStruct.PLL.PLLQ = 7;
+  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /** Initializes the CPU, AHB and APB buses clocks
+  */
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
+
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_5) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+/* USER CODE BEGIN 4 */
+
+/* ==================== 底层硬件中断回调统一路由 ==================== */
+
+/**
+  * @brief  定时器输入捕获中断回调函数：响应TIM5霍尔边沿跳变并触发实时换相
+  * @param  htim: 触发捕获中断的定时器句柄指针
+  * @retval 无
+  */
+void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
+{
+    if (htim->Instance == TIM5)
+    {
+        BLDC_CtrlOnHallEdgeIsr();
+    }
+}
+
+/**
+  * @brief  定时器周期更新中断回调函数
+  * @note   - TIM7 (50μs)：执行电流单闭环PI解算并输出CCR
+  *         - TIM6 (1ms) ：停转看门狗 + ADC2母线电压/温度更新
+  * @param  htim: 触发周期更新中断的定时器句柄指针
+  * @retval 无
+  */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+    if (htim->Instance == TIM7)          /* 50μs：电流闭环 */
+    {
+        if (CurrentLoop_IsEnabled(&s_tCurrLoop))
+        {
+            float    fMeasIcMa = (float)ADC_DrvGetLoopCurrentIcmA();
+            uint16_t u16NewCcr = CurrentLoop_Update(&s_tCurrLoop, fMeasIcMa);
+            BLDC_CtrlSetCcr(u16NewCcr);
+        }
+    }
+    else if (htim->Instance == TIM6)     /* 1ms：后台监控 */
+    {
+        BLDC_CtrlOnTim6UpdateIsr();
+    }
+}
+
+/**
+  * @brief  ADC注入组转换完成中断回调函数：触发波谷对称采样三相相电流解算
+  * @param  hadc: 触发注入转换完成中断的ADC硬件句柄指针
+  * @retval 无
+  */
+void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef *hadc)
+{
+    if (hadc->Instance == ADC1)
+    {
+        ADC_DrvInjectedConvIsr();
+    }
+}
+/* USER CODE END 4 */
+
+/**
+  * @brief  This function is executed in case of error occurrence.
+  * @retval None
+  */
+void Error_Handler(void)
+{
+  /* USER CODE BEGIN Error_Handler_Debug */
+  __disable_irq();
+  while (1)
+  {
+  }
+  /* USER CODE END Error_Handler_Debug */
+}
+#ifdef USE_FULL_ASSERT
+/**
+  * @brief  Reports the name of the source file and the source line number
+  *         where the assert_param error has occurred.
+  * @param  file: pointer to the source file name
+  * @param  line: assert_param error line source number
+  * @retval None
+  */
+void assert_failed(uint8_t *file, uint32_t line)
+{
+  /* USER CODE BEGIN 6 */
+  /* USER CODE END 6 */
+}
+#endif /* USE_FULL_ASSERT */
+

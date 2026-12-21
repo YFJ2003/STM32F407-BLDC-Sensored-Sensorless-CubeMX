@@ -1,0 +1,56 @@
+R1 与 R2 过零判定对照
+使用同一份 Tests/zc_replay.c 与各版 BSP/My_Sensorless.c、BSP/config.h 编译。两版各运行 12 例。
+输入为按换相和相位生成的模拟比较器值，未录制用户电机的实际 GPIO 波形。R1 为上次交付版，不代表桌面原版。
+截图 R1 故障现场摘录（按 VOFA+ 从 I0 起算）
+0.00,0,0.0,0.0,0.0,0,0,0,0,23.80,21.7,31,3,5,2,2,1,0,0,10000,979,0.0,14.02,720,20500,0,800,500,5
+仅对照状态、时间和过零等字段。这里未模拟实际电流和电磁转矩，不能用来证明实机起转。
+
+trace=0 正常过零
+trace=1 每 5 个采样点有 1 个极性反转的干扰
+trace=2 初始提前 12% 步长，换相点前移后下一次边沿移入观测窗的模型
+trace=3 只有换相后目标码，扇区内没有边沿
+trace=4 固定输入为 1
+trace=5 过零方向相反
+dir=2 顺时针，dir=1 逆时针。T 单位 µs，elapsed 自进入强拖计至停止测试。
+runSteps 计入刚切到状态 4 的第一个扇区。openSteps 仅统计指令扇区，不反映转子实际转数。
+R2 第二行的 toggles / valid / result / pulls 分别对应 I29 / I30 / I31 / I32。
+
+R1
+trace=0 dir=2 fault=0 stage=4 step=3 T=12938 phase=50 lock=6 openSteps=20 elapsed=562 ms runSteps=18
+trace=0 dir=1 fault=0 stage=4 step=6 T=12938 phase=50 lock=6 openSteps=20 elapsed=562 ms runSteps=18
+trace=1 dir=2 fault=31 stage=3 step=5 T=10000 phase=0 lock=0 openSteps=54 elapsed=720 ms runSteps=0
+trace=1 dir=1 fault=31 stage=3 step=5 T=10000 phase=0 lock=0 openSteps=54 elapsed=720 ms runSteps=0
+trace=2 dir=2 fault=31 stage=3 step=5 T=10000 phase=0 lock=0 openSteps=54 elapsed=720 ms runSteps=0
+trace=2 dir=1 fault=31 stage=3 step=5 T=10000 phase=0 lock=0 openSteps=54 elapsed=720 ms runSteps=0
+trace=3 dir=2 fault=31 stage=3 step=5 T=10000 phase=0 lock=0 openSteps=54 elapsed=720 ms runSteps=0
+trace=3 dir=1 fault=31 stage=3 step=5 T=10000 phase=0 lock=0 openSteps=54 elapsed=720 ms runSteps=0
+trace=4 dir=2 fault=31 stage=3 step=5 T=10000 phase=0 lock=0 openSteps=54 elapsed=720 ms runSteps=0
+trace=4 dir=1 fault=31 stage=3 step=5 T=10000 phase=0 lock=0 openSteps=54 elapsed=720 ms runSteps=0
+trace=5 dir=2 fault=31 stage=3 step=5 T=10000 phase=0 lock=0 openSteps=54 elapsed=720 ms runSteps=0
+trace=5 dir=1 fault=31 stage=3 step=5 T=10000 phase=0 lock=0 openSteps=54 elapsed=720 ms runSteps=0
+
+R2
+trace=0 dir=2 fault=0 stage=4 step=6 T=10680 phase=49 lock=6 openSteps=16 elapsed=425 ms runSteps=18
+  toggles=7 valid=12 result=7 pulls=0
+trace=0 dir=1 fault=0 stage=4 step=3 T=10680 phase=49 lock=6 openSteps=16 elapsed=425 ms runSteps=18
+  toggles=7 valid=12 result=7 pulls=0
+trace=1 dir=2 fault=0 stage=4 step=6 T=10722 phase=49 lock=6 openSteps=16 elapsed=426 ms runSteps=18
+  toggles=7 valid=12 result=7 pulls=0
+trace=1 dir=1 fault=0 stage=4 step=3 T=10722 phase=49 lock=6 openSteps=16 elapsed=426 ms runSteps=18
+  toggles=7 valid=12 result=7 pulls=0
+trace=2 dir=2 fault=0 stage=4 step=5 T=10000 phase=49 lock=6 openSteps=18 elapsed=424 ms runSteps=18
+  toggles=7 valid=7 result=7 pulls=1
+trace=2 dir=1 fault=0 stage=4 step=5 T=10000 phase=49 lock=6 openSteps=18 elapsed=424 ms runSteps=18
+  toggles=7 valid=7 result=7 pulls=1
+trace=3 dir=2 fault=31 stage=3 step=4 T=10000 phase=0 lock=0 openSteps=65 elapsed=720 ms runSteps=0
+  toggles=0 valid=0 result=1 pulls=3
+trace=3 dir=1 fault=31 stage=3 step=1 T=10000 phase=0 lock=0 openSteps=65 elapsed=720 ms runSteps=0
+  toggles=0 valid=0 result=1 pulls=3
+trace=4 dir=2 fault=31 stage=3 step=6 T=10000 phase=0 lock=0 openSteps=64 elapsed=720 ms runSteps=0
+  toggles=0 valid=0 result=2 pulls=0
+trace=4 dir=1 fault=31 stage=3 step=3 T=10000 phase=0 lock=0 openSteps=64 elapsed=720 ms runSteps=0
+  toggles=0 valid=0 result=1 pulls=0
+trace=5 dir=2 fault=31 stage=3 step=6 T=10000 phase=0 lock=0 openSteps=64 elapsed=720 ms runSteps=0
+  toggles=7 valid=0 result=3 pulls=0
+trace=5 dir=1 fault=31 stage=3 step=3 T=10000 phase=0 lock=0 openSteps=64 elapsed=720 ms runSteps=0
+  toggles=7 valid=0 result=3 pulls=0

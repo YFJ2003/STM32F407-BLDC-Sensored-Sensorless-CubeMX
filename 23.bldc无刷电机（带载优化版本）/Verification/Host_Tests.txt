@@ -1,0 +1,29 @@
+R2 host regression. MinGW GCC -std=c99 -O2 -Wall -Wextra -Werror
+STM32 GPIO, timers and ADC are simulated. No board or motor attached.
+PASS 01  CCW order, noise rejection, handoff, bridge interlock
+PASS 02  CW order, noise rejection, handoff, bridge interlock
+PASS 03  32-bit TIM5 wraps during startup
+PASS 04  unload, quiet coast, latest direction wins, CCW reacquisition
+PASS 05  persistent motion blocks reversal and latches 11 in coast
+PASS 06  static comparator cannot lock, startup timeout 31
+PASS 07  fault 31 keeps open-loop diagnostics until operator clears them
+PASS 08  out-of-lock phase cannot transfer, startup timeout 32
+PASS 09  late edges request bounded current assistance then recover
+PASS 10  loss of synchronization stops drive and retains 41
+PASS 11  one missing crossing recovers without halving speed
+PASS 12  free-running clock, early first edge, 120 steps at 500 rpm
+PASS 13  free-running clock, late first edge, 120 steps at 500 rpm
+PASS 14  independent BEMF clock, 10000 us gives 500 mechanical rpm
+PASS 15  independent BEMF acceleration to 625 us / 8000 rpm
+PASS 16  independent BEMF at 10000 rpm trips 88 with closed-loop snapshot
+PASS 17  raw overcurrent during alignment, first fault kept
+PASS 18  saturated ADC during open loop
+PASS 19  missing current samples block drive
+PASS 20  missing TIM5 service trips watchdog
+PASS 21  operator stop cancels start, all outputs off
+PASS 22  speed-loop overspeed counter
+PASS 23  commanded drive without current, fault 64
+PASS 24  watchdog runs even when the TIM5 time base freezes
+PASS 25  missing precharge samples inhibit alignment
+PASS 26  out-of-range ADC zero offset rejected
+26 tests passed
